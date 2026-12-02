@@ -26,6 +26,13 @@ Map the change to what it does to attack surface:
 - authentication, authorization, session, crypto or secret handling
 - trust boundary changes: deployment, IAM, network exposure, CI workflows, the `.tdd/` policy itself
 
+For every new or upgraded third-party dependency in the diff (manifests, lockfiles, install steps,
+GitHub Actions, base images), assess the publisher before the code: run
+`tdd dep-check <ecosystem>:<name>@<version>` and lead your verdict with publisher, age and
+maintainer count. A clean code review is not a trust decision. Check whether the model has a
+supply-chain threat; if not, propose one (`tdd init --supply-chain` seeds it). Use
+`tdd cwe checklist <type>` for the kinds of change in the diff.
+
 Use STRIDE as a prompt list, not a quota. Prefer two sharp threats over ten vague ones. Check
 whether an existing threat already covers the risk; if so, propose linking to or updating it
 instead of duplicating it.

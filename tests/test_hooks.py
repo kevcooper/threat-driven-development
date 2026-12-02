@@ -88,9 +88,20 @@ class ClaudeHookTests(RepoTestCase):
 
     def test_uninitialized_repo_is_silent(self):
         os.remove(os.path.join(self.root, ".tdd/config.json"))
+        os.remove(os.path.join(self.root, "threats/demo.tc.json"))
         self.assertIsNone(self.run_hook("session-start", {}))
         self.write("app.py", "x\n")
         self.assertIsNone(self.run_hook("stop", {}))
+
+    def test_models_without_tdd_config_get_a_notice(self):
+        os.remove(os.path.join(self.root, ".tdd/config.json"))
+        out = self.run_hook("session-start", {})
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("NOT enabled", text)
+        self.assertIn("threats/demo.tc.json", text)
+        self.assertIn("init", text)
+        self.write("app.py", "x\n")
+        self.assertIsNone(self.run_hook("stop", {}))  # the gate itself stays off
 
 
 class GitHookTests(RepoTestCase):

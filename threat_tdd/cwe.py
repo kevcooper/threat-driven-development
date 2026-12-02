@@ -183,3 +183,30 @@ def derived_tags(threats: Iterable[Dict[str, Any]]) -> List[str]:
     """Sorted, de-duplicated CWE tags across threats."""
     ids = sorted({i for t in threats for i in tag_ids(t)})
     return [tag(i) for i in ids]
+
+
+# Weaknesses worth walking through for a kind of change. These are prompts, not a
+# complete review: tdd does not consider every CWE for you. Every id here must be
+# usable for mapping in the bundled dictionary (tests enforce it).
+CHECKLISTS: Dict[str, Tuple[str, List[int]]] = {
+    "dependency": ("adding or upgrading a third-party package, tool, action or image",
+                   [1357, 829, 494, 1104, 506, 1395, 427]),
+    "input": ("parsing or acting on data from outside the trust boundary",
+              [78, 88, 79, 89, 22, 502, 611, 918, 94, 1333, 434, 117]),
+    "auth": ("authentication, authorization, sessions or account recovery",
+             [306, 862, 863, 639, 352, 384, 307, 620, 640, 266]),
+    "secrets": ("credentials, keys, tokens or sensitive data",
+                [798, 321, 522, 312, 319, 532, 209, 540]),
+    "files": ("reading, writing or serving files and paths",
+              [22, 73, 59, 434, 732, 276, 367]),
+    "network": ("a new network call, listener or cross-origin surface",
+                [918, 319, 295, 601, 346, 942, 770]),
+    "ci": ("build, CI or deployment configuration",
+           [829, 494, 1357, 78, 94, 732, 353, 347]),
+}
+
+
+def checklist(change_type: str) -> List[int]:
+    if change_type not in CHECKLISTS:
+        raise ValueError(f"unknown change type '{change_type}' (one of: {', '.join(CHECKLISTS)})")
+    return list(CHECKLISTS[change_type][1])

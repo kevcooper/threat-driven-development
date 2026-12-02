@@ -45,6 +45,9 @@ DEFAULTS: Dict[str, Any] = {
         "commit_msg": "warn",  # off | warn | block
         "pre_push": "block",  # off | warn | block
         "claude_stop": "block",  # off | warn | block
+        # The dependency hook: block = refuse unchecked packages and ask the user about
+        # flagged ones; warn = only tell the agent; off = do nothing.
+        "dependency": "block",  # off | warn | block
     },
     # name -> {"run": "<shell command>", "timeout": seconds, "description": "..."}
     "checks": {},
@@ -52,6 +55,17 @@ DEFAULTS: Dict[str, Any] = {
     # <prefix>/<model>/M-<n> (model = file name without .tc.json), e.g.
     # tdd/billing/M-3. Created by the post-commit hook and `tdd tag`.
     "tags": {"mitigations": True, "prefix": "tdd"},
+    # Third-party dependency policy ("<ecosystem>:<name>", globs allowed).
+    #   trusted     publishers accepted without a check, e.g. "npm:@aws-sdk/*"
+    #   allow       dependencies approved by name for this repo (`tdd dep-allow`);
+    #               `tdd dep-audit` fails on declared dependencies missing from it
+    #   thresholds  when `tdd dep-check` raises a risk flag
+    "dependencies": {
+        "trusted": [],
+        "allow": [],
+        "thresholds": {"min_age_days": 90, "min_version_age_days": 7, "min_maintainers": 2,
+                       "min_weekly_downloads": 1000, "cache_days": 7},
+    },
     # Lint rule codes to skip (see `tdd lint --rules`), e.g. ["TDD130", "TDD131"].
     "lint": {"disable": []},
 }

@@ -1,10 +1,18 @@
 {
-  "description": "Threat Driven Development: inject threat model status, validate .tc.json edits, and hold the turn open until code changes carry a threat delta or a declaration. No-ops in repos without .tdd/config.json.",
+  "description": "Threat Driven Development: inject threat model status, validate .tc.json edits, and hold the turn open until code changes carry a threat delta or a declaration. The gate no-ops in repos without .tdd/config.json; the dependency hook (PreToolUse) works in any directory.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/tdd\" claude-hook session-start", "timeout": 30 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/tdd\" claude-hook pre-tool-use", "timeout": 15 }
         ]
       }
     ],

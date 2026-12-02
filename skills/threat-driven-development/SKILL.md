@@ -1,6 +1,6 @@
 ---
 name: threat-driven-development
-description: Work threat-first in repositories that use Threat Driven Development (a .tdd/config.json and AWS Threat Composer .tc.json threat models). Use when changing code in such a repo, when the tdd Stop hook, lint or CI gate fails, when adding threats, mitigations, checks or risk strategies, when updating threat or mitigation status, or when deciding whether a change needs a threat model update or a no-threat-delta declaration.
+description: Work threat-first, and vet third-party dependencies before adding them. Use in ANY directory when adding, installing, upgrading, evaluating or recommending a third-party package, library, tool, GitHub Action or container image (npm, pip, uv, go, cargo, brew and similar), or when the tdd dependency hook stops a command. Also use in repositories that use Threat Driven Development (a .tdd/config.json and AWS Threat Composer .tc.json threat models) when changing code, when the tdd Stop hook, lint or CI gate fails, when adding threats, mitigations, checks, CWEs or risk strategies, when updating threat or mitigation status, or when deciding whether a change needs a threat model update or a no-threat-delta declaration. Use when a repo has .tc.json models but no .tdd/config.json.
 ---
 
 # Threat Driven Development
@@ -12,6 +12,36 @@ failing test. It stays **red** until its risk is handled: usually a linked mitig
 
 The CLI is `bin/tdd` in this plugin (`python3 "${CLAUDE_PLUGIN_ROOT}/bin/tdd"`); the SessionStart
 context prints its absolute path. Below it is written as `tdd`.
+
+## Third-party dependencies (applies in any directory)
+
+**A clean code review is not a trust decision. Assess the publisher before the code.** "Is this
+code safe?" and "do we trust who publishes it, and should we depend on it at all?" are different
+questions, and both need an answer.
+
+Before adding, installing, running or recommending any third-party package or tool:
+
+1. Run `tdd dep-check <ecosystem>:<name>[@version]` (npm, pypi, crates, go). It reads registry
+   facts and flags a recent first publish, a very new version, a single maintainer, low
+   downloads, a change of publisher, install scripts, and deprecated or yanked versions.
+2. Tell the user, **leading with publisher, age and maintainer count**, not burying them in a
+   details list. Then licence, and why a first-party or established alternative won't do.
+3. If the user asked for a first-party or official component and none exists, say so plainly and
+   stop. Don't offer a similar third-party package as if it answered the request.
+4. Add it only once the user approves it by name. In a TDD repo, record that with
+   `tdd dep-allow <ecosystem>:<name>` and update the supply-chain threat.
+
+The plugin's dependency hook enforces this everywhere, including folders outside any repo.
+It refuses package-manager commands and manifest edits that add an unchecked package, and asks the
+user to approve flagged ones. Don't work around it by writing manifests through shell redirection
+or installing another way. Sources it can't look up (brew, direct URLs, custom indexes) always go
+to the user.
+
+Work that feeds a deployed artifact belongs in a TDD repo: outside one, only
+the dependency hook applies, and no gate, lint or CI will catch anything else.
+
+If a repo has `.tc.json` threat models but no `.tdd/config.json`, TDD is **not enabled** there and
+none of its gates run. Tell the user and offer `tdd init`, which keeps the existing models.
 
 ## The loop
 
@@ -97,6 +127,11 @@ and `tdd sync --no-checks` repairs it after hand edits. Don't set it yourself. C
 Priority, then sync. A stale tag is lint error TDD150. Work on `priority:high` mitigations first.
 
 ## Weaknesses (CWE)
+
+tdd does **not** consider every CWE for you, and neither does adding a package or feature. What it
+offers is a validated dictionary and short prompt lists per kind of change:
+`tdd cwe checklist dependency|input|auth|secrets|files|network|ci`. Walk the relevant list, and
+model the entries that apply as threats.
 
 Tag each threat with the weakness that makes it possible, from the CWE dictionary bundled with
 the plugin (MITRE CWE, `tdd cwe info` shows the version):
@@ -190,4 +225,8 @@ tdd link --mitigation M-2 --threat T-5 --check name
 tdd fmt [--check]                  rewrite models exactly as the Threat Composer editor saves them
 tdd tag [--base REV | --all] [--dry-run]  git-tag commits that resolved mitigations
 tdd cwe search <words> | show <id> | add --threat T-n <id> | remove --threat T-n <id> | info
+tdd cwe checklist [dependency|input|auth|secrets|files|network|ci]
+tdd dep-check <eco>:<name>[@ver]   registry facts and risk flags, before adding a package
+tdd dep-allow <eco>:<name>         record the owner's approval by name
+tdd dep-audit [--baseline]         fail on declared dependencies missing from the allow-list
 ```

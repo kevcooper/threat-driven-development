@@ -70,6 +70,27 @@
     "tag-safety": {
       "run": "python3 -m unittest -q tests.test_tagging.TaggingTests.test_model_names_are_ref_safe tests.test_tagging.TaggingTests.test_non_integer_numeric_id_skipped_with_warning tests.test_tagging.TaggingTests.test_foreign_tag_is_left_alone tests.test_tagging.TaggingTests.test_model_text_cannot_reach_a_shell tests.test_security_controls.TagWriteTokenTests",
       "description": "mitigation tags can't inject into git or leak a write token to PRs"
+    },
+    "dep-allowlist": {
+      "run": "python3 \"$TDD_BIN\" dep-audit",
+      "description": "every declared third-party dependency is on dependencies.allow"
+    },
+    "dependency-hook": {
+      "run": "python3 -m unittest -q tests.test_deps.HookOutsideAnyRepoTests tests.test_deps.HookInTddRepoTests tests.test_deps.CommandDetectionTests tests.test_deps.AssessmentTests",
+      "description": "unvetted dependencies are stopped anywhere; registry text is neutralized"
+    }
+  },
+  "dependencies": {
+    "trusted": [],
+    "allow": [
+      "pypi:setuptools"
+    ],
+    "thresholds": {
+      "min_age_days": 90,
+      "min_version_age_days": 7,
+      "min_maintainers": 2,
+      "min_weekly_downloads": 1000,
+      "cache_days": 7
     }
   }
 }

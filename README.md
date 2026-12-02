@@ -85,12 +85,14 @@ It is published in the [kevcooper marketplace](https://github.com/kevcooper/clau
 /plugin install tdd@kevcooper
 ```
 
-The plugin is inert in repos without `.tdd/config.json`, so it is safe to install globally. It adds:
+The merge gate is inert in repos without `.tdd/config.json`, so the plugin is safe to install
+globally. The dependency hook is the exception: it acts in every directory. It adds:
 
-- `/tdd:status`, `/tdd:model`, `/tdd:declare`, `/tdd:check`
+- `/tdd:status`, `/tdd:model`, `/tdd:declare`, `/tdd:check`, `/tdd:lint`, `/tdd:dep`
 - the `threat-driven-development` skill (workflow, file format, rules for the agent)
 - the `threat-reviewer` agent, which reads a diff and proposes threats, mitigations and checks
-- hooks: SessionStart, PostToolUse (`Edit|Write|MultiEdit`), Stop
+- hooks: SessionStart, PreToolUse (the dependency hook, active everywhere), PostToolUse
+  (`Edit|Write|MultiEdit`), Stop
 
 ### In a repository
 
@@ -200,6 +202,56 @@ Mitigation id: 3b1c2a4e-5d6f-4a7b-8c9d-0e1f2a3b4c5d
 CI reads policy from the **base** branch, so a PR cannot loosen its own gate. Check definitions
 come from the head so new checks can land with the code they test.
 
+## Third-party dependencies
+
+A clean code review is not a trust decision. Before a package is added, the plugin makes the
+agent answer "who publishes this?" with registry facts, and it does so **in any directory**, not
+only in TDD repos:
+
+```console
+$ tdd dep-check npm:<package>
+npm:<package>@1.4.0
+  publisher         <maintainer>
+  maintainers       1
+  first published   2026-05-02
+  this version      2026-06-10
+  weekly downloads  120
+  licence           MIT
+  RISK FLAGS (4):
+    - first published 41 day(s) ago (2026-05-02); younger than 90 days
+    - version 1.4.0 was published 2 day(s) ago; newer than 7 days
+    - 1 maintainer(s) (<maintainer>); fewer than 2
+    - about 120 downloads a week; fewer than 1000
+```
+
+- **The dependency hook** (PreToolUse) watches package-manager commands (`npm`/`pnpm`/`yarn`/`bun`
+  add and install, `npx`, `pip`, `uv`, `uvx`, `poetry`, `pipx`, `go get`, `cargo add`,
+  `brew install`) and edits to `package.json`, `requirements*.txt`, `pyproject.toml`, `go.mod`
+  and `Cargo.toml`.
+  - A package nobody has checked is refused until `tdd dep-check` has run.
+  - A checked package with risk flags prompts **you** for approval, showing the flags.
+  - A clean or trusted package proceeds silently. Lockfile installs (`npm ci`,
+    `pip install -r`) are untouched.
+  - Sources with no registry facts (brew, direct URLs, custom indexes) always prompt you.
+- **Flags:** first published under 90 days ago, a version under 7 days old, a single maintainer,
+  under 1,000 weekly downloads, a change of publisher, install scripts, deprecated or yanked.
+  Registries: npm, PyPI, crates.io and the Go proxy. PyPI and Go don't expose maintainer counts,
+  so those show as unknown.
+- **Policy** lives under `dependencies` in `.tdd/config.json`, and for work outside repos in
+  `~/.config/tdd/dependencies.json`: `trusted` globs (e.g. `npm:@aws-sdk/*`, `npm:@azure/*`),
+  `allow` (approved by name), and `thresholds`. `hooks.dependency` (or `"hook"` in the user file)
+  is `block`, `warn` or `off`.
+- **In a TDD repo,** `tdd init` seeds a supply-chain threat (CWE-1357, CWE-829, CWE-494) whose
+  mitigation is checked by `tdd dep-audit`: it fails when a declared dependency isn't on
+  `dependencies.allow`. Existing dependencies are grandfathered for review, and
+  `tdd dep-allow npm:<package>` records the owner's approval. `tdd init --supply-chain` adds this to a
+  repo that's already set up.
+- **Models without TDD.** If a repo has `.tc.json` models but no `.tdd/config.json`, the session
+  starts with a notice that the gates are off, and `tdd init` adopts the existing models.
+- **Limits.** The hook reads commands and manifest edits it can see. A manifest written through
+  shell redirection, or transitive dependencies in a lockfile, get past it. In a TDD repo
+  `dep-audit` in CI catches the first; nothing here vets transitive dependencies.
+
 ## Weaknesses (CWE)
 
 Threats are tagged with the weakness that makes them possible, from the MITRE CWE list bundled
@@ -222,6 +274,9 @@ T-4 in threats/billing.tc.json: CWE-639: Authorization Bypass Through User-Contr
   derived like its priority tag (TDD151 if stale). Its git tag message lists them.
 - **Advisory, not a gate.** A threat without a CWE is only a warning (TDD163). Process threats
   often have no honest CWE, and a vague one is worse than none.
+- **Checklists, not full coverage.** tdd doesn't walk every CWE for a change. `tdd cwe checklist
+  <dependency|input|auth|secrets|files|network|ci>` lists the usual weaknesses for that kind of
+  change as a prompt.
 - **Commands:** `tdd cwe search <words>`, `tdd cwe show <id>`,
   `tdd cwe add|remove --threat T-n <id>`, `tdd cwe info`, and `tdd add-threat --cwe <id>`.
 - **Updating:** `scripts/build_cwe.py` rebuilds the data from MITRE's XML.
@@ -305,7 +360,10 @@ tdd add-threat [--strategy S] | add-mitigation | link | waive | add-check
 tdd validate [PATHS]
 tdd fmt [PATHS] [--check]                write models exactly as the Threat Composer editor does
 tdd tag [--base REV | --all] [--dry-run] [--push]   git-tag commits that resolved mitigations
-tdd cwe search <words> | show <id> | add|remove --threat T-n <id> | info
+tdd cwe search <words> | show <id> | add|remove --threat T-n <id> | checklist [type] | info
+tdd dep-check <eco>:<name>[@ver] [--fail-on-flags]   registry facts and risk flags
+tdd dep-allow <eco>:<name> | dep-audit [--baseline]  the repo's dependency allow-list
+tdd init [--supply-chain | --no-supply-chain]
 tdd hooks install|uninstall [--shared]
 ```
 
