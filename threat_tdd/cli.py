@@ -71,13 +71,84 @@ def _pick_model(root: str, cfg: config_mod.Config, path: Optional[str]) -> Model
 # ---- commands ------------------------------------------------------------------
 
 
+SUPPLY_CHAIN_CHECK = "dep-allowlist"
+SUPPLY_CHAIN_CWES = [1357, 829, 494]
+
+
+def _config_data(root: str) -> dict:
+    with open(os.path.join(root, config_mod.CONFIG_PATH), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _baseline_deps(root: str) -> List[str]:
+    from threat_tdd import deps
+    manifests = deps.repo_manifest_deps(root, gitutil.list_files(root, gitutil.WORKTREE))
+    return sorted({d.key for found in manifests.values() for d in found})
+
+
+def seed_supply_chain(root: str) -> List[str]:
+    """Add the supply-chain threat, its mitigation and the dep-audit check. Idempotent."""
+    from threat_tdd import cwe
+    from threat_tdd.model import check_names
+
+    done = []
+    data = _config_data(root)
+    dep_cfg = data.setdefault("dependencies", {})
+    for key, default in config_mod.DEFAULTS["dependencies"].items():
+        dep_cfg.setdefault(key, json.loads(json.dumps(default)))
+    if SUPPLY_CHAIN_CHECK not in data.setdefault("checks", {}):
+        data["checks"][SUPPLY_CHAIN_CHECK] = {
+            "run": 'python3 "$TDD_BIN" dep-audit',
+            "description": "every declared third-party dependency is on dependencies.allow",
+        }
+        baseline = [k for k in _baseline_deps(root) if k not in dep_cfg["allow"]]
+        dep_cfg["allow"] += baseline
+        done.append(f"check '{SUPPLY_CHAIN_CHECK}' (tdd dep-audit)"
+                    + (f"; {len(baseline)} existing dependencies grandfathered into dependencies.allow: "
+                       "review them" if baseline else ""))
+    config_mod.write(root, data)
+
+    cfg = _cfg(root)
+    models = load_all(root, gitutil.WORKTREE, cfg.models).models
+    if not models or any(SUPPLY_CHAIN_CHECK in check_names(m) for model in models for m in model.mitigations):
+        return done
+    model = models[0]
+    threat = model.add_threat(
+        "package publisher, or an attacker who compromises one",
+        "whose package, action, image or other build input this project depends on",
+        "ship malicious or vulnerable code into the project's build or runtime",
+        "arbitrary code execution in development, CI or production",
+        ["integrity", "confidentiality"], ["build pipeline", "deployed artifacts"],
+        stride=["T", "E"], priority="High",
+    )
+    threat["tags"] += [cwe.tag(i) for i in SUPPLY_CHAIN_CWES]
+    model.set_strategy(threat, "mitigate")
+    mitigation = model.add_mitigation(
+        "Third-party dependencies are approved by name by the owner (dependencies.allow), come from "
+        "established publishers (tdd dep-check before adding), are pinned exactly with lockfile or hash "
+        "integrity checks, and are never loaded from a CDN at runtime.",
+        checks=[SUPPLY_CHAIN_CHECK],
+    )
+    model.link(mitigation["id"], threat["id"])
+    model.save(root)
+    done.append(f"supply-chain threat T-{threat['numericId']} and mitigation M-{mitigation['numericId']} in {model.path}")
+    return done
+
+
 def cmd_init(args) -> int:
     root = _root()
     created = []
-    if not config_mod.is_initialized(root):
-        data = {k: v for k, v in config_mod.DEFAULTS.items()}
+    fresh = not config_mod.is_initialized(root)
+    if fresh:
+        data = json.loads(json.dumps(config_mod.DEFAULTS))
         data["base_branch"] = args.base_branch or data["base_branch"]
         data["checks"] = {}
+        # Keep threat models the repo already has, wherever they live.
+        existing = [p for p in gitutil.list_files(root, gitutil.WORKTREE)
+                    if p.endswith(".tc.json") and "node_modules/" not in p]
+        if existing:
+            data["models"] = sorted({(os.path.dirname(p) + "/**/*.tc.json") if os.path.dirname(p) else "*.tc.json"
+                                     for p in existing})
         config_mod.write(root, data)
         created.append(config_mod.CONFIG_PATH)
     gi = os.path.join(root, ".tdd", ".gitignore")
@@ -91,12 +162,17 @@ def cmd_init(args) -> int:
         open(decl_keep, "w").close()
         created.append(os.path.relpath(decl_keep, root))
     cfg = _cfg(root)
-    if not model_paths(root, gitutil.WORKTREE, cfg.models):
+    found = model_paths(root, gitutil.WORKTREE, cfg.models)
+    if not found:
         name = args.name or os.path.basename(root)
         rel = f"threats/{declare.slugify(name)}.tc.json"
         m = Model(rel, empty_model(name, args.description or ""))
         m.save(root)
         created.append(rel)
+    elif fresh:
+        print(f"using existing threat model(s): {', '.join(found)}")
+    if (fresh and not args.no_supply_chain) or args.supply_chain:
+        created += seed_supply_chain(root)
     if args.hooks:
         created += git_hooks.install(root, shared=args.shared_hooks)
     for c in created:
@@ -105,6 +181,113 @@ def cmd_init(args) -> int:
         print("already initialized")
     print("\nNext: open the .tc.json in Threat Composer (https://awslabs.github.io/threat-composer) or use"
           " `tdd add-threat`, and define checks in .tdd/config.json.")
+    return 0
+
+
+def _parse_dep_args(args_list: List[str]):
+    """`npm:left-pad@1.3.0`, or an ecosystem word followed by specs: `npm left-pad@1.3.0 express`."""
+    from threat_tdd import deps
+
+    out, eco = [], None
+    for tok in args_list:
+        if tok in deps.ECOSYSTEMS or tok in ("brew", "url"):
+            eco = tok
+            continue
+        if ":" in tok and tok.split(":", 1)[0] in deps.ECOSYSTEMS + ("brew", "url"):
+            e, spec = tok.split(":", 1)
+        elif eco:
+            e, spec = eco, tok
+        else:
+            raise ValueError(f"'{tok}': say which ecosystem, e.g. npm:{tok} (one of {', '.join(deps.ECOSYSTEMS)})")
+        dep = deps.parse_spec(e, spec) if e != "url" else deps.Dep("url", spec)
+        if dep is None:
+            raise ValueError(f"'{tok}' is not a package name")
+        out.append(dep)
+    if not out:
+        raise ValueError("name at least one package, e.g. `tdd dep-check npm:left-pad@1.3.0`")
+    return out
+
+
+def cmd_dep_check(args) -> int:
+    from threat_tdd import cwe, deps
+
+    root = gitutil.repo_root(os.getcwd())
+    cfg = config_mod.load(root) if root and config_mod.is_initialized(root) else None
+    policy = deps.load_policy(cfg)
+    results, failed = [], False
+    for dep in _parse_dep_args(args.packages):
+        if deps.is_allowed(dep, policy) and not args.json:
+            print(f"{dep}: on this {'repo' if cfg else 'user'}'s trusted or allow list")
+        try:
+            a = deps.check(dep.ecosystem, dep.name, dep.version, policy["thresholds"])
+        except deps.RegistryError as exc:
+            failed = True
+            results.append({"dep": dep.key, "error": str(exc)})
+            if not args.json:
+                print(f"{dep}: not checked: {exc}")
+                print("  Don't add it on this basis. A name the public registry doesn't have may be private, "
+                      "misspelt, or free for anyone to register. Tell the user; if it is theirs or they trust "
+                      "it, they can list it under dependencies.trusted (.tdd/config.json, or "
+                      "~/.config/tdd/dependencies.json outside a repo).")
+            continue
+        deps.save_assessment(a)
+        results.append(a.as_dict())
+        if not args.json:
+            print(deps.render(a))
+    if args.json:
+        _print_json(results)
+    else:
+        flagged = [r for r in results if r.get("flags")]
+        print()
+        if flagged:
+            print(f"{len(flagged)} package(s) have risk flags. Show the user these facts, leading with publisher, "
+                  "age and maintainer count, before adding anything. The user decides.")
+        print("Registry facts answer \"who publishes this?\", not \"is the code safe?\". Both need an answer. "
+              "Weaknesses to consider: " + ", ".join(cwe.tag(i) for i in cwe.checklist("dependency")) + ".")
+    if failed:
+        return 2
+    return 1 if args.fail_on_flags and any(r.get("flags") for r in results) else 0
+
+
+def cmd_dep_audit(args) -> int:
+    from threat_tdd import deps
+
+    root = _root()
+    cfg = _cfg(root)
+    manifests = deps.repo_manifest_deps(root, gitutil.list_files(root, gitutil.WORKTREE))
+    if args.baseline:
+        data = _config_data(root)
+        allow = data.setdefault("dependencies", {}).setdefault("allow", [])
+        new = sorted({d.key for found in manifests.values() for d in found} - set(allow))
+        allow += new
+        config_mod.write(root, data)
+        print(f"added {len(new)} declared dependencies to dependencies.allow; review them")
+        return 0
+    missing = deps.audit(manifests, deps.load_policy(cfg))
+    total = sum(len(v) for v in manifests.values())
+    if args.json:
+        _print_json({"manifests": {k: [str(d) for d in v] for k, v in manifests.items()},
+                     "unapproved": [{"manifest": p, "dep": d.key} for p, d in missing]})
+    else:
+        for path, dep in missing:
+            print(f"{path}: {dep.key} is not on dependencies.allow")
+        print(f"{total} declared dependencies in {len(manifests)} manifest(s): "
+              + (f"{len(missing)} not approved. Check each with `tdd dep-check`, get the owner's approval by "
+                 "name, then `tdd dep-allow <ecosystem:name>`." if missing else "all approved"))
+    return 1 if missing else 0
+
+
+def cmd_dep_allow(args) -> int:
+    root = _root()
+    _cfg(root)
+    deps_ = _parse_dep_args(args.packages)
+    data = _config_data(root)
+    allow = data.setdefault("dependencies", {}).setdefault("allow", [])
+    added = [d.key for d in deps_ if d.key not in allow]
+    allow += added
+    config_mod.write(root, data)
+    print(("added to dependencies.allow: " + ", ".join(added)) if added else "already allowed")
+    print("This is the owner's approval by name: only record packages the user has approved.")
     return 0
 
 
@@ -505,6 +688,18 @@ def _apply_cwe(threat, add_ids=(), remove_ids=()):
 def cmd_cwe(args) -> int:
     from threat_tdd import cwe
 
+    if args.cwe_command == "checklist":
+        if not args.change_type:
+            for name, (what, ids) in cwe.CHECKLISTS.items():
+                print(f"{name:<11} {what} ({len(ids)} weaknesses)")
+            return 0
+        ids = cwe.checklist(args.change_type)
+        print(f"Weaknesses to consider when the change involves {cwe.CHECKLISTS[args.change_type][0]}:")
+        for i in ids:
+            print(f"  CWE-{i:<5} {cwe.get(i)['name']}")
+        print("A prompt list, not a complete review: tdd does not consider every CWE for you. "
+              "Model the ones that apply as threats (`tdd add-threat --cwe <id>`).")
+        return 0
     if args.cwe_command == "info":
         print(f"{cwe.version()}, {len(cwe.entries())} entries")
         print(cwe._data()["notice"])
@@ -767,6 +962,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--name")
     s.add_argument("--description")
     s.add_argument("--base-branch")
+    s.add_argument("--supply-chain", action="store_true",
+                   help="add the supply-chain threat and dep-audit check to an already-initialized repo")
+    s.add_argument("--no-supply-chain", action="store_true", help="don't seed the supply-chain threat")
     s.add_argument("--hooks", action="store_true", help="also install git hooks")
     s.add_argument("--shared-hooks", action="store_true", help="with --hooks: write to .githooks/")
     s.set_defaults(func=cmd_init)
@@ -926,8 +1124,25 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--file")
     c.add_argument("--threat", required=True)
     c.add_argument("ids", nargs="+")
+    c = cs.add_parser("checklist", help="weaknesses to walk through for a kind of change")
+    c.add_argument("change_type", nargs="?", help="dependency, input, auth, secrets, files, network or ci")
     cs.add_parser("info", help="dictionary version and MITRE's terms")
     s.set_defaults(func=cmd_cwe)
+
+    s = sub.add_parser("dep-check", help="registry facts and risk flags for a third-party package, before adding it")
+    s.add_argument("packages", nargs="+", help="e.g. npm:left-pad@1.3.0 pypi:requests, or: npm left-pad express")
+    s.add_argument("--fail-on-flags", action="store_true", help="exit 1 when any package has risk flags")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_dep_check)
+
+    s = sub.add_parser("dep-audit", help="fail if a declared dependency is not on dependencies.allow")
+    s.add_argument("--baseline", action="store_true", help="add everything currently declared to the allow-list")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_dep_audit)
+
+    s = sub.add_parser("dep-allow", help="record the owner's approval of a dependency by name")
+    s.add_argument("packages", nargs="+", help="e.g. npm:express pypi:requests")
+    s.set_defaults(func=cmd_dep_allow)
 
     s = sub.add_parser("tag", help="git-tag the commits that resolved mitigations")
     s.add_argument("--head", default="HEAD")

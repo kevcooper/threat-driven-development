@@ -17,6 +17,7 @@ from typing import Dict, Iterable, Optional
 from threat_tdd import gitutil
 from threat_tdd.config import STATE_DIR, Config
 
+TDD_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "tdd")
 PASS, FAIL, MISSING, ERROR = "pass", "fail", "missing", "error"
 
 
@@ -54,7 +55,8 @@ def run_check(cfg: Config, name: str) -> CheckResult:
             stderr=subprocess.STDOUT,
             text=True,
             timeout=timeout,
-            env={**os.environ, "TDD_CHECK": name},
+            # TDD_BIN lets a check call tdd itself: python3 "$TDD_BIN" dep-audit
+            env={**os.environ, "TDD_CHECK": name, "TDD_BIN": TDD_BIN},
         )
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")

@@ -64,7 +64,7 @@ class HooksDoNotRunChecksTests(RepoTestCase):
         self.write("app.py", "changed\n")
         boom = mock.Mock(side_effect=AssertionError("hook ran a check"))
         with mock.patch.object(checks_mod, "run_check", boom), mock.patch.object(checks_mod, "run_many", boom):
-            for event in ("session-start", "stop", "post-tool-use"):
+            for event in ("session-start", "stop", "post-tool-use", "pre-tool-use"):
                 payload = {"cwd": self.root, "session_id": "s",
                            "tool_input": {"file_path": "threats/demo.tc.json"}}
                 with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \

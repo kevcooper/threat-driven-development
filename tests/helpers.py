@@ -25,7 +25,7 @@ class RepoTestCase(unittest.TestCase):
         self.write("app.py", "print('hi')\n")
         self.git("add", ".")
         self.git("commit", "-qm", "init")
-        self.tdd("init", "--name", "Demo")
+        self.tdd("init", "--name", "Demo", "--no-supply-chain")
         self.git("add", "-A")
         self.git("commit", "-qm", "tdd init")
         self.git("checkout", "-qb", "feature")

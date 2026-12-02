@@ -3,11 +3,15 @@
   session-start  injects threat model status and the TDD workflow as context
   post-tool-use  validates a .tc.json right after the agent edits it and puts it in
                  Threat Composer's canonical form so the VS Code editor won't rewrite it
+  pre-tool-use   stops a third-party dependency being added, in ANY directory, until
+                 `tdd dep-check` has run; asks the user when it raised risk flags
   stop           refuses to end the turn when the session changed code but the
                  branch carries neither a threat delta nor a declaration
 
-All handlers are silent no-ops in repositories without .tdd/config.json, so the
-plugin can be installed globally and only acts where a repo has opted in.
+The gate handlers are silent no-ops in repositories without .tdd/config.json, so the
+plugin can be installed globally. Two things act everywhere, because that is where
+they were missed: the dependency hook, and a session-start notice when a repo has
+threat models but TDD was never switched on.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from typing import Any, Dict, Optional, Tuple
 
@@ -77,9 +82,34 @@ def _ensure_state_ignored(root: str) -> None:
             pass
 
 
+def _not_enabled_notice(payload: Dict[str, Any]) -> None:
+    """A repo with .tc.json models but no .tdd/config.json: the gates are off. Say so."""
+    if os.environ.get("TDD_DISABLE"):
+        return
+    root = gitutil.repo_root(payload.get("cwd") or os.getcwd())
+    if not root or config_mod.is_initialized(root):
+        return
+    try:
+        models = [p for p in gitutil.list_files(root, gitutil.WORKTREE) if p.endswith(".tc.json")
+                  and "node_modules/" not in p]
+    except gitutil.GitError:
+        return
+    if not models:
+        return
+    shown = ", ".join(models[:3]) + (f" and {len(models) - 3} more" if len(models) > 3 else "")
+    _emit({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
+        f"This repository has Threat Composer threat models ({shown}) but Threat Driven Development is NOT "
+        "enabled here: there is no .tdd/config.json, so the tdd merge gate, Stop hook and CI checks do "
+        "nothing in this repo. Tell the user this once, early, and offer to enable it with "
+        f"`python3 {TDD_BIN} init` (it keeps the existing models). Until then, model security-relevant "
+        "changes by hand; the dependency hook still applies."
+    )}})
+
+
 def session_start(payload: Dict[str, Any]) -> int:
     ctx = _context(payload)
     if not ctx:
+        _not_enabled_notice(payload)
         return 0
     root, cfg = ctx
     _ensure_state_ignored(root)
@@ -200,6 +230,104 @@ def post_tool_use(payload: Dict[str, Any]) -> int:
     return 0
 
 
+_PM_HINT = re.compile(r"\b(npm|pnpm|yarn|bun|bunx|npx|pnpx|pip[0-9.]*|uv|uvx|poetry|pdm|pipx|go|cargo|brew)\b")
+
+
+def _edited_text(tool: str, tool_input: Dict[str, Any], old: str) -> Optional[str]:
+    """The file's text after an Edit / Write / MultiEdit, or None if it can't be worked out."""
+    if tool == "Write":
+        return tool_input.get("content") if isinstance(tool_input.get("content"), str) else None
+    edits = tool_input.get("edits") if tool == "MultiEdit" else [tool_input]
+    text = old
+    for e in edits or []:
+        a, b = e.get("old_string"), e.get("new_string")
+        if not isinstance(a, str) or not isinstance(b, str):
+            return None
+        text = text.replace(a, b) if e.get("replace_all") else text.replace(a, b, 1)
+    return text
+
+
+def pre_tool_use(payload: Dict[str, Any]) -> int:
+    """Third-party dependency additions, anywhere: publisher trust before code."""
+    if os.environ.get("TDD_DISABLE"):
+        return 0
+    from threat_tdd import cwe, deps
+
+    tool = payload.get("tool_name") or ""
+    tool_input = payload.get("tool_input") or {}
+    cwd = payload.get("cwd") or os.getcwd()
+    where = cwd
+    if tool == "Bash":
+        command = tool_input.get("command")
+        if not isinstance(command, str) or not _PM_HINT.search(command):
+            return 0
+        found = deps.deps_in_command(command, cwd)
+    elif tool in ("Edit", "Write", "MultiEdit"):
+        path = tool_input.get("file_path")
+        kind = deps.manifest_kind(path) if isinstance(path, str) else None
+        if not kind:
+            return 0
+        full = os.path.abspath(os.path.join(cwd, path))
+        where = os.path.dirname(full)
+        try:
+            with open(full, encoding="utf-8") as fh:
+                old = fh.read()
+        except (OSError, UnicodeDecodeError):
+            old = ""
+        new = _edited_text(tool, tool_input, old)
+        found = deps.added_deps(kind, old, new) if new is not None else []
+    else:
+        return 0
+    if not found:
+        return 0
+
+    root = gitutil.repo_root(where) if os.path.isdir(where) else None
+    cfg = None
+    if root and config_mod.is_initialized(root):
+        try:
+            cfg = config_mod.load(root)
+        except ValueError:
+            cfg = None
+    mode = cfg.hook_mode("dependency") if cfg is not None else deps.user_hook_mode()
+    if mode == "off":
+        return 0
+    decision = deps.decide(found, deps.load_policy(cfg))
+    if decision.action == "allow":
+        return 0
+
+    tdd = f"python3 {TDD_BIN}"
+    in_repo = (f" This repo uses Threat Driven Development: once the user approves, record it with "
+               f"`{tdd} dep-allow <ecosystem:name>` and update the supply-chain threat in the threat model "
+               "(the gate needs a threat delta for a new dependency)." if cfg is not None else
+               " This directory is not a Threat Driven Development repo, so no gate will catch this later; "
+               "work that feeds a deployed artifact belongs in one.")
+    if decision.action == "deny":
+        names = " ".join(str(d) for d in decision.unchecked)
+        reason = (
+            f"tdd: this would add third-party package(s) nobody has vetted: {names}. "
+            "A clean code review is not a trust decision. Assess the publisher before the code:\n"
+            f"1. Run `{tdd} dep-check {names}` (registry facts: publisher, first-published date, maintainers, "
+            "downloads, licence, install scripts).\n"
+            "2. Show the user that result, LEADING with publisher, age and maintainer count, and say why a "
+            "first-party or established alternative won't do. If the user asked for a first-party or "
+            "official component and none exists, say so plainly and stop; don't substitute a similar one.\n"
+            "3. Retry only if the user still wants it. Flagged packages will prompt the user for approval.\n"
+            f"Weaknesses to consider (`{tdd} cwe checklist dependency`): "
+            + ", ".join(cwe.label(i) for i in cwe.checklist("dependency")[:5]) + "." + in_repo
+        )
+    else:
+        parts = [f"{a.dep}@{a.version}: " + "; ".join(a.flags) for a in decision.flagged]
+        parts += [f"{d}: tdd has no registry facts for this source, so nothing about its publisher was checked"
+                  for d in decision.unverifiable]
+        reason = ("tdd supply-chain check. Approve only if you trust the publisher. " + " | ".join(parts) + "." + in_repo)
+    if mode == "warn":
+        _emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": reason}})
+    else:
+        _emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision.action,
+                                      "permissionDecisionReason": reason}})
+    return 0
+
+
 def stop(payload: Dict[str, Any]) -> int:
     if payload.get("stop_hook_active"):
         return 0  # we already blocked once this turn; don't loop
@@ -238,7 +366,8 @@ def stop(payload: Dict[str, Any]) -> int:
     return 0
 
 
-HANDLERS = {"session-start": session_start, "post-tool-use": post_tool_use, "stop": stop}
+HANDLERS = {"session-start": session_start, "pre-tool-use": pre_tool_use,
+            "post-tool-use": post_tool_use, "stop": stop}
 
 
 def main(event: str) -> int:

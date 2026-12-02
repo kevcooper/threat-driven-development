@@ -110,6 +110,37 @@ rename applications and the tags should stay put. That answers
   `-`, and the integer numericId, and `git check-ref-format` checks them too. Tag text goes to git on stdin. Only a push-to-main job
   gets a write token (T-12).
 
+## Dependency trust: the one hook that works everywhere
+
+An agent can vet a package's code without ever asking who publishes it, and can do so in a
+folder outside any repo, where no opt-in gate fires. Three choices follow from that.
+
+- **The dependency hook ignores the "inert without `.tdd/`" rule.** A supply-chain decision is
+  made wherever the install command runs, so a PreToolUse hook matches package-manager commands
+  and manifest edits in any directory. Everything else stays opt-in per repo.
+- **Facts come from the registry, not from the agent.** The hook won't accept a note the agent
+  writes about its own choice. It requires `tdd dep-check`, which reads registry metadata and
+  caches the result per user for 7 days. Clean packages then proceed silently, so everyday
+  installs cost one command. Flagged ones return `ask`, which puts the flags in front of the user
+  in the permission prompt. That is the "approve by name" step, and the agent can't take it.
+- **The hook never uses the network or runs repo code.** Only the explicit `dep-check` command
+  talks to registries. Registry text (maintainer names, licences) is cut down to a safe character
+  set and length before an agent sees it, since a package author controls it (T-14).
+
+Heuristics are deliberately simple and configurable: age, version age, maintainer count,
+downloads, publisher change, install scripts, deprecation. They catch "days old, one unknown
+maintainer" and don't claim more. CI release identities ("GitHub Actions") are not treated as a
+change of publisher. PyPI's JSON API and the Go proxy don't expose owners, so those are reported
+as unknown, never as fine.
+
+Known gaps: manifests written by shell redirection, transitive dependencies, and tools installed
+by scripts. In a TDD repo `tdd dep-audit` (the seeded supply-chain threat's check) covers the
+first in CI. Enforcing "deployable work must live in a TDD repo" was left as guidance in the
+skill; a config option to adopt out-of-repo paths was considered and not built.
+
+CWE coverage is stated honestly: tdd offers a validated dictionary and per-change-type checklists
+(`tdd cwe checklist`), not an exhaustive walk of every CWE.
+
 ## CWE describes the weakness; the dictionary keeps it honest
 
 Threat Composer statements describe a threat: source, action and impact. CWE describes the
@@ -203,3 +234,11 @@ package), so a CLI-written threat doesn't change when someone opens it in the th
 - Posting PR comments (the Action writes a job summary instead, which needs no write token).
 - Mapping changed code paths to specific threats (e.g. "this file is covered by T-4").
 - Signed or approver-attributed declarations.
+
+## No invented package names in docs or tests
+
+A package name that isn't registered is one anyone can claim. If the README or a test used a
+made-up name, someone could register it, and the examples would then point at their package.
+Examples therefore use either long-established real packages (`left-pad`, `express`, `requests`),
+with registry data faked by fixtures in tests, or a placeholder that isn't a valid package name
+(`<package>`). The same goes for repository URLs: `example.com` or a real, established project.

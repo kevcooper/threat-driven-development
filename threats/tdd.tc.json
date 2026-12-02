@@ -22,6 +22,35 @@
   ],
   "mitigations": [
     {
+      "id": "56dd8c41-0b25-47e8-a4db-88c7808f89c6",
+      "numericId": 14,
+      "displayOrder": 14,
+      "metadata": [],
+      "tags": [
+        "check:dependency-hook",
+        "CWE-829",
+        "CWE-1357",
+        "priority:high"
+      ],
+      "content": "A PreToolUse hook that works in any directory refuses package-manager commands and manifest edits that add an unchecked package until tdd dep-check has read the registry facts, asks the user to approve flagged packages, never uses the network itself, and strips registry text to a safe character set before an agent sees it.",
+      "status": "mitigationResolved"
+    },
+    {
+      "id": "06f0c324-ec07-478c-827f-4360ad35e793",
+      "numericId": 13,
+      "displayOrder": 13,
+      "metadata": [],
+      "tags": [
+        "check:dep-allowlist",
+        "CWE-494",
+        "CWE-829",
+        "CWE-1357",
+        "priority:high"
+      ],
+      "content": "Third-party dependencies are approved by name by the owner (dependencies.allow), come from established publishers (tdd dep-check before adding), are pinned exactly with lockfile or hash integrity checks, and are never loaded from a CDN at runtime.",
+      "status": "mitigationResolved"
+    },
+    {
       "id": "59af2d93-e4d2-44b6-89be-8485aabe0c66",
       "numericId": 12,
       "displayOrder": 12,
@@ -231,9 +260,92 @@
     {
       "mitigationId": "59af2d93-e4d2-44b6-89be-8485aabe0c66",
       "linkedId": "cf93e3b5-7d37-41b9-96ad-9149e7c4d99c"
+    },
+    {
+      "mitigationId": "06f0c324-ec07-478c-827f-4360ad35e793",
+      "linkedId": "b302a34b-591b-468e-a9e5-55ccc09cb521"
+    },
+    {
+      "mitigationId": "56dd8c41-0b25-47e8-a4db-88c7808f89c6",
+      "linkedId": "5ca6ef29-241e-4494-9b3b-27c1deb64b8d"
     }
   ],
   "threats": [
+    {
+      "id": "5ca6ef29-241e-4494-9b3b-27c1deb64b8d",
+      "numericId": 14,
+      "displayOrder": 14,
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "T",
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ],
+      "tags": [
+        "risk:mitigate",
+        "CWE-1357",
+        "CWE-829"
+      ],
+      "threatSource": "coding agent",
+      "prerequisites": "working in any directory, including outside a Threat Driven Development repo",
+      "threatAction": "add or run a third-party package after reviewing its code but not who publishes it",
+      "threatImpact": "code from an unknown publisher running in development or reaching a deployed artifact",
+      "impactedGoal": [
+        "integrity",
+        "confidentiality"
+      ],
+      "impactedAssets": [
+        "developer workstation",
+        "deployed artifacts"
+      ],
+      "statement": "A coding agent working in any directory, including outside a Threat Driven Development repo can add or run a third-party package after reviewing its code but not who publishes it, which leads to code from an unknown publisher running in development or reaching a deployed artifact, resulting in reduced integrity and/or confidentiality of developer workstation and deployed artifacts",
+      "status": "threatResolved"
+    },
+    {
+      "id": "b302a34b-591b-468e-a9e5-55ccc09cb521",
+      "numericId": 13,
+      "displayOrder": 13,
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "T",
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ],
+      "tags": [
+        "CWE-1357",
+        "CWE-829",
+        "CWE-494",
+        "risk:mitigate"
+      ],
+      "threatSource": "package publisher, or an attacker who compromises one",
+      "prerequisites": "whose package, action, image or other build input this project depends on",
+      "threatAction": "ship malicious or vulnerable code into the project's build or runtime",
+      "threatImpact": "arbitrary code execution in development, CI or production",
+      "impactedGoal": [
+        "integrity",
+        "confidentiality"
+      ],
+      "impactedAssets": [
+        "build pipeline",
+        "deployed artifacts"
+      ],
+      "statement": "A package publisher, or an attacker who compromises one whose package, action, image or other build input this project depends on can ship malicious or vulnerable code into the project's build or runtime, which leads to arbitrary code execution in development, CI or production, resulting in reduced integrity and/or confidentiality of build pipeline and deployed artifacts",
+      "status": "threatResolved"
+    },
     {
       "id": "cf93e3b5-7d37-41b9-96ad-9149e7c4d99c",
       "numericId": 12,
